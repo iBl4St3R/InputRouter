@@ -26,6 +26,7 @@ static class Tests
 
     static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == UserClipboard.Argument) return UserClipboard.Answer(args[1]);
         // These parts are independent and may run at the same time; only "input" takes over the keyboard and mouse.
         bool Part(string s) => args.Length == 0 || args.Contains(s);
         if (Part("clip")) ClipTests.Run(Check, Wait, false);

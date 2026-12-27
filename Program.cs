@@ -21,6 +21,7 @@ namespace InputRouter
                     ServiceBase.Run(new AgentService());
                     return 0;
                 case "--agent": return RunAgent(int.Parse(args[1]));
+                case UserClipboard.Argument: return UserClipboard.Answer(args[1]);
                 case "--install-agent": return Setup.InstallAgent();
                 case "--uninstall-agent": return Setup.UninstallAgent();
             }

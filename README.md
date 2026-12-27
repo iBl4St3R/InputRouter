@@ -16,11 +16,11 @@ The user interface is in Polish; the labels are given in brackets below.
 
 - Windows on both computers, with .NET Framework 4.8
 - For installing on the other computer: an SSH server running there, an administrator account, and the OpenSSH client on this computer
-- For building: the .NET SDK
+- Only for building it yourself: the .NET SDK
 
 ## Installation
 
-1. Build the program and run `dist\InputRouter.exe` on the computer with the keyboard and mouse.
+1. Download the RAR from the [latest release](https://github.com/iBl4St3R/InputRouter/releases/latest) and unpack it, or build the program yourself (see Development). Run `InputRouter.exe` on the computer with the keyboard and mouse.
 2. Open the options from the tray icon (*Opcje…*) and enter the other computer's address (*Adres drugiego komputera*) and SSH user (*Użytkownik SSH*).
 3. Click *Zainstaluj na drugim komputerze…* and type the SSH password when asked (twice). This copies the program over and sets up the `InputRouterAgent` service.
 
@@ -45,7 +45,7 @@ After changing the port, install on the other computer again.
 | --- | --- |
 | Settings, including the shared key (keep it private) | `%APPDATA%\InputRouter\config.ini` |
 | Received files, removed about an hour after they leave the clipboard | `%LOCALAPPDATA%\InputRouter\Clip` |
-| Agent log on the other computer; for the clipboard it lists formats and sizes, never contents | `C:\Program Files\InputRouter\agent.log` |
+| Agent log on the other computer; for the clipboard it lists formats, sizes and the program they came from, never contents | `C:\Program Files\InputRouter\agent.log` |
 
 ## Limitations
 

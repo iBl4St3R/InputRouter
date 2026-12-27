@@ -177,12 +177,40 @@ static class ClipTests
                     check("real: own writes ignored", events == 0);
                     System.Windows.Forms.Clipboard.SetFileDropList(list);
                     check("real: files noticed", wait(() => seen.Files.Length == 2 && seen.Files[0] == self, 3000));
+                    check("real: files read by a separate process", AsSeenByHelper().SequenceEqual(list.Cast<string>()));
+                    // Explorer's own "Copy": the contents are produced only when somebody asks this thread for them.
+                    seen = null;
+                    dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
+                    shell.NameSpace(Path.GetDirectoryName(self)).ParseName(Path.GetFileName(self)).InvokeVerb("copy");
+                    for (var sw = Stopwatch.StartNew(); sw.ElapsedMilliseconds < 4000 && (seen == null || seen.Files.Length == 0); Thread.Sleep(10))
+                        System.Windows.Forms.Application.DoEvents();
+                    check("real: Explorer copy noticed", seen != null && seen.Files.Length == 1 && seen.Files[0] == self);
+                    // Emptied first and filled a moment later: the empty state must not be reported in between.
+                    Thread.Sleep(300); events = 0;
+                    Empty(); Thread.Sleep(300);
+                    check("real: a moment of emptiness is not reported", events == 0);
+                    System.Windows.Forms.Clipboard.SetFileDropList(list);
+                    check("real: files after emptiness noticed", wait(() => events == 1 && seen.Files.Length == 2, 3000));
+                    Empty();
+                    check("real: a lasting emptiness is reported", wait(() => events == 2 && seen.Files.Length == 0 && seen.Blobs.Count == 0, 5000));
                     System.Windows.Forms.Clipboard.SetText("ąę");
                     check("real: text noticed", wait(() => seen.Blobs.TryGetValue("#13", out var x) && Encoding.Unicode.GetString(x).StartsWith("ąę\0"), 3000));
                 }
         });
         t.SetApartmentState(ApartmentState.STA); t.Start(); t.Join();
     }
+
+    static string[] AsSeenByHelper()
+    {
+        if (!Native.OpenProcessToken(Native.GetCurrentProcess(), 0x2 | 0x4 | 0x8, out var t)) throw new System.ComponentModel.Win32Exception();
+        try { return UserClipboard.Files(t); } finally { Native.CloseHandle(t); }
+    }
+
+    // Clipboard.Clear() would leave an object without contents there instead.
+    static void Empty() { for (int i = 0; !OpenClipboard(IntPtr.Zero) && i < 50; i++) Thread.Sleep(20); EmptyClipboard(); CloseClipboard(); }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr w);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EmptyClipboard();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool CloseClipboard();
 
     public static void ActAsUser(Action<string, bool> check)
     {

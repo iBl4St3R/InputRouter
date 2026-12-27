@@ -2,11 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace InputRouter
@@ -66,14 +69,22 @@ namespace InputRouter
                     // Programs often fill the clipboard in several steps; wait for them to finish.
                     var settle = new System.Windows.Forms.Timer { Interval = 80 };
                     int tries = 0;
+                    void Restart() { settle.Stop(); tries = 0; settle.Interval = 80; settle.Start(); }
+                    // An empty clipboard may be filled later without another notification.
+                    var refill = new System.Windows.Forms.Timer { Interval = 500 };
+                    refill.Tick += (s, e) => { if (CountClipboardFormats() > 0) { refill.Stop(); Restart(); } };
                     settle.Tick += (s, e) =>
                     {
                         settle.Stop();
-                        if (OnChanged(last: ++tries >= 6) || tries >= 6) return;
+                        if (OnChanged(++tries, last: tries >= 6) || tries >= 6)
+                        {
+                            if (CountClipboardFormats() == 0) refill.Start();
+                            return;
+                        }
                         settle.Interval = 400;
                         settle.Start();
                     };
-                    _wnd.Update = () => { settle.Stop(); tries = 0; settle.Interval = 80; settle.Start(); };
+                    _wnd.Update = () => { refill.Stop(); Restart(); };
                     if (!AddClipboardFormatListener(_wnd.Handle)) throw new System.ComponentModel.Win32Exception();
                 }
                 catch (Exception e) { fail = e; ready.Set(); return; }
@@ -87,15 +98,24 @@ namespace InputRouter
         }
 
         /// <summary>Returns false when there is something to read but it could not be read yet.</summary>
-        bool OnChanged(bool last)
+        bool OnChanged(int attempt, bool last)
         {
             try
             {
                 if (GetClipboardOwner() == _wnd.Handle || IsClipboardFormatAvailable(Marker)) return true; // our own doing
                 var d = Read();
-                if (d == null && !last && (TextFormats.Any(f => IsClipboardFormatAvailable(Id(f))) || HasPicture())) return false;
+                bool empty = d != null && d.Files.Length == 0 && d.Blobs.Count == 0;
+                if (empty && (attempt == 1 || last))
+                {
+                    d.Files = UserClipboard.Files();
+                    empty = d.Files.Length == 0;
+                }
+                bool retry = !last && (empty || d == null && (TextFormats.Any(f => IsClipboardFormatAvailable(Id(f))) || HasPicture() || IsClipboardFormatAvailable(CF_HDROP)));
                 // Only names and sizes, never the contents.
-                Log.Write("clipboard: " + (d == null ? "nothing usable" : d.Files.Length + " files " + string.Join(", ", d.Blobs.Select(b => b.Key + "=" + b.Value.Length))));
+                if (!retry || attempt == 1)
+                    Log.Write("clipboard: " + (d == null ? "nothing usable" : empty ? "empty" : d.Files.Length + " files " + string.Join(", ", d.Blobs.Select(b => b.Key + "=" + b.Value.Length)))
+                        + " (from " + OwnerName() + ", attempt " + attempt + ", formats now: " + CountClipboardFormats() + (retry ? ", trying again)" : ")"));
+                if (retry) return false;
                 Changed?.Invoke(d);
             }
             catch (Exception e)
@@ -104,6 +124,15 @@ namespace InputRouter
                 return false;
             }
             return true;
+        }
+
+        /// <summary>The program that filled the clipboard; for the log.</summary>
+        static string OwnerName()
+        {
+            GetWindowThreadProcessId(GetClipboardOwner(), out int pid);
+            if (pid == 0) return "nobody";
+            try { using (var p = Process.GetProcessById(pid)) return p.ProcessName; }
+            catch (Exception e) when (e is ArgumentException || e is InvalidOperationException) { return "a closed program"; }
         }
 
         static bool HasPicture() => new[] { CF_BITMAP, Id(Dib), Id(DibV5), Id(Png) }.Any(IsClipboardFormatAvailable);
@@ -270,6 +299,18 @@ namespace InputRouter
             throw e;
         }
 
+        /// <summary>Files on the clipboard as this very process sees it.</summary>
+        internal static string[] ReadFiles()
+        {
+            for (int i = 0; !OpenClipboard(IntPtr.Zero); i++)
+            {
+                if (i == 50) throw new IOException("the clipboard is in use");
+                Thread.Sleep(30);
+            }
+            try { return IsClipboardFormatAvailable(CF_HDROP) ? ParseDrop(GetBytes(CF_HDROP)) : new string[0]; }
+            finally { CloseClipboard(); }
+        }
+
         // DROPFILES: offset of the list, point, flag, "is unicode"; then zero-terminated paths and one more zero.
         internal static byte[] MakeDrop(string[] files) =>
             new[] { 20, 0, 0, 0, 1 }.SelectMany(BitConverter.GetBytes)
@@ -303,6 +344,7 @@ namespace InputRouter
         [DllImport("user32.dll")] static extern bool CloseClipboard();
         [DllImport("user32.dll", SetLastError = true)] static extern bool EmptyClipboard();
         [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out int pid);
         [DllImport("user32.dll")] static extern int CountClipboardFormats();
         [DllImport("user32.dll")] static extern uint EnumClipboardFormats(uint f);
         [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint f);
@@ -314,6 +356,86 @@ namespace InputRouter
         [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
         [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
         [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr h);
+    }
+
+    /// <summary>
+    /// The agent runs as SYSTEM, and on some computers files copied in Explorer look to it like an empty
+    /// clipboard. A short-lived copy of this program, started as the person at the screen, can see them.
+    /// </summary>
+    static class UserClipboard
+    {
+        public const string Argument = "--read-clipboard";
+        const int Timeout = 5000;
+
+        public static string[] Files()
+        {
+            using (var me = WindowsIdentity.GetCurrent()) if (!me.IsSystem) return new string[0];
+            var token = DesktopUser.ShellToken();
+            if (token == IntPtr.Zero) return new string[0]; // nobody logged in
+            try
+            {
+                var f = Files(token);
+                Log.Write("clipboard: read as the user: " + f.Length + " files");
+                return f;
+            }
+            catch (Exception e) { Log.Write("clipboard: reading as the user failed: " + e.Message); return new string[0]; }
+            finally { Native.CloseHandle(token); }
+        }
+
+        internal static string[] Files(IntPtr token)
+        {
+            string name = "InputRouter-" + Guid.NewGuid().ToString("N");
+            var access = new PipeSecurity();
+            using (var me = WindowsIdentity.GetCurrent()) access.AddAccessRule(new PipeAccessRule(me.User, PipeAccessRights.FullControl, AccessControlType.Allow));
+            using (var user = new WindowsIdentity(token)) access.AddAccessRule(new PipeAccessRule(user.User, PipeAccessRights.FullControl, AccessControlType.Allow));
+            // A pipe opened by name, because inherited handles would also hand our connections to that process.
+            using (var pipe = new NamedPipeServerStream(name, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 0, 0, access))
+            {
+                IntPtr primary = IntPtr.Zero;
+                var pi = new Native.PROCESS_INFORMATION();
+                try
+                {
+                    if (!Native.DuplicateTokenEx(token, 0x02000000 /* MAXIMUM_ALLOWED */, IntPtr.Zero, 2, 1, out primary)) throw new System.ComponentModel.Win32Exception();
+                    var si = new Native.STARTUPINFO();
+                    si.cb = Marshal.SizeOf(si);
+                    var cmd = new StringBuilder("\"" + Setup.SelfPath + "\" " + Argument + " " + name);
+                    if (!Native.CreateProcessAsUser(primary, Setup.SelfPath, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x08000000 /* no window */, IntPtr.Zero,
+                        Path.GetDirectoryName(Setup.SelfPath), ref si, out pi)) throw new System.ComponentModel.Win32Exception();
+                    var reading = Task.Run(async () =>
+                    {
+                        await pipe.WaitForConnectionAsync();
+                        using (var r = new StreamReader(pipe, Encoding.UTF8)) return await r.ReadToEndAsync();
+                    });
+                    if (!reading.Wait(Timeout)) throw new TimeoutException("no answer");
+                    var lines = reading.Result.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (lines.Length == 0 || lines[0] != "ok") throw new IOException(lines.Length == 0 ? "no answer" : lines[0]);
+                    return lines.Skip(1).ToArray();
+                }
+                finally
+                {
+                    if (pi.process != IntPtr.Zero) { TerminateProcess(pi.process, 0); Native.CloseHandle(pi.process); Native.CloseHandle(pi.thread); }
+                    if (primary != IntPtr.Zero) Native.CloseHandle(primary);
+                }
+            }
+        }
+
+        /// <summary>The other end: runs as the user and answers with "ok" and one path per line, or an error.</summary>
+        public static int Answer(string pipeName)
+        {
+            string s;
+            try { s = "ok\n" + string.Join("\n", WinClipboard.ReadFiles()); }
+            catch (Exception e) { s = e.Message; }
+            using (var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.Out))
+            {
+                pipe.Connect(Timeout);
+                var b = new UTF8Encoding(false).GetBytes(s);
+                pipe.Write(b, 0, b.Length);
+                pipe.WaitForPipeDrain();
+            }
+            return 0;
+        }
+
+        [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h, int code);
     }
 
     /// <summary>
@@ -333,14 +455,7 @@ namespace InputRouter
             IntPtr token = IntPtr.Zero;
             try
             {
-                GetWindowThreadProcessId(GetShellWindow(), out int pid);
-                if (pid != 0)
-                    try
-                    {
-                        using (var shell = Process.GetProcessById(pid))
-                            Native.OpenProcessToken(shell.Handle, 0x2 | 0x4 | 0x8, out token);
-                    }
-                    catch (Exception e) when (e is ArgumentException || e is InvalidOperationException || e is System.ComponentModel.Win32Exception) { }
+                token = ShellToken();
                 if (token == IntPtr.Zero)
                 {
                     if (system) throw new IOException("nikt nie jest tam zalogowany");
@@ -356,6 +471,21 @@ namespace InputRouter
                     return withLocalAppData(path);
             }
             finally { if (token != IntPtr.Zero) Native.CloseHandle(token); }
+        }
+
+        /// <summary>Token of the person at the screen, zero if nobody is logged in. The caller closes it.</summary>
+        internal static IntPtr ShellToken()
+        {
+            IntPtr token = IntPtr.Zero;
+            GetWindowThreadProcessId(GetShellWindow(), out int pid);
+            if (pid != 0)
+                try
+                {
+                    using (var shell = Process.GetProcessById(pid))
+                        Native.OpenProcessToken(shell.Handle, 0x2 | 0x4 | 0x8, out token);
+                }
+                catch (Exception e) when (e is ArgumentException || e is InvalidOperationException || e is System.ComponentModel.Win32Exception) { }
+            return token;
         }
 
         [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
