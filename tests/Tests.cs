@@ -24,8 +24,16 @@ static class Tests
     static void Press(int vk, int scan, bool up) { var k = Key(vk, scan, up ? KEYEVENTF_UP : 0); k.u.ki.extra = IntPtr.Zero; Send(k); Thread.Sleep(40); }
     static void Scroll() { Press(VK_SCROLL, 0x46, false); Press(VK_SCROLL, 0x46, true); }
 
-    static int Main()
+    static int Main(string[] args)
     {
+        // These parts are independent and may run at the same time; only "input" takes over the keyboard and mouse.
+        bool Part(string s) => args.Length == 0 || args.Contains(s);
+        if (Part("clip")) ClipTests.Run(Check, Wait, false);
+        if (Part("big")) ClipTests.Run(Check, Wait, true);
+        if (Part("real")) { ClipTests.ActAsUser(Check); Check("Windows clipboard", Isolated.Run("real-isolated")); }
+        if (args.Contains("real-isolated")) ClipTests.Real(Check, Wait);
+        if (Part("old")) ClipTests.OldVersions(Check, Wait);
+        if (!Part("input")) return Done();
         const int port = 24999, F24 = 0x87, F23 = 0x86;
         var key = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
         new Thread(() => new AgentServer(IPAddress.Loopback, port, key, () => new Recorder()).Run()) { IsBackground = true }.Start();
@@ -90,7 +98,7 @@ static class Tests
         t.Start(); t.Join();
         var m1 = new int[3]; SystemParametersInfo(SPI_GETMOUSE, 0, m1, 0); SystemParametersInfo(SPI_GETMOUSESPEED, 0, out int s1, 0);
         Check("pointer settings restored", m0.SequenceEqual(m1) && s0 == s1);
-        Console.WriteLine(_fail == 0 ? "ALL OK" : _fail + " FAILED");
-        return _fail;
+        return Done();
     }
+    static int Done() { Console.WriteLine(_fail == 0 ? "ALL OK" : _fail + " FAILED"); return _fail; }
 }

@@ -49,7 +49,10 @@ namespace InputRouter
                 new Thread(() => { parent.WaitForExit(); Environment.Exit(0); }) { IsBackground = true }.Start();
                 var cfg = Config.Load(Setup.AgentIni);
                 if (cfg.Key == null) throw new Exception("no key in agent.ini");
-                new AgentServer(IPAddress.Any, cfg.Port, cfg.Key, () => new Injector()).Run();
+                ClipPeer clip = null;
+                try { clip = new ClipPeer(new WinClipboard(), agent: true); }
+                catch (Exception e) { Log.Write("no clipboard: " + e.Message); }
+                new AgentServer(IPAddress.Any, cfg.Port, cfg.Key, () => new Injector(), clip).Run();
                 return 0;
             }
             catch (Exception e) { Log.Write("agent: " + e); Thread.Sleep(2000); return 1; }

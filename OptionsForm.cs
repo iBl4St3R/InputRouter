@@ -26,6 +26,8 @@ namespace InputRouter
             var user = new TextBox { Text = cfg.User, Width = 220 };
             var port = new NumericUpDown { Minimum = 1024, Maximum = 65535, Value = Math.Max(1024, cfg.Port), Width = 90 };
             var auto = new CheckBox { Text = "Uruchamiaj z systemem", Checked = cfg.Autostart, AutoSize = true };
+            var clip = new CheckBox { Text = "Wspólny schowek (tekst, obrazy, pliki)", Checked = cfg.Clipboard, AutoSize = true };
+            var clipMax = new NumericUpDown { Minimum = 1, Maximum = 1000, Value = cfg.ClipboardMaxGb, Width = 90 };
             var install = new Button { Text = "Zainstaluj na drugim komputerze…", AutoSize = true };
             var save = new Button { Text = "Zapisz", AutoSize = true };
             var close = new Button { Text = "Zamknij", AutoSize = true };
@@ -42,6 +44,8 @@ namespace InputRouter
             Row("Użytkownik SSH:", user);
             Row("Port:", port);
             Wide(auto);
+            Wide(clip);
+            Row("Limit kopiowanych plików (GB):", clipMax);
             Wide(install);
             Wide(new Label { AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(3, 6, 3, 10),
                 Text = "Scroll Lock przełącza komputery.\nNiebieska ikona – ten komputer, czerwona – drugi." });
@@ -62,6 +66,7 @@ namespace InputRouter
                     return false;
                 }
                 cfg.Host = h; cfg.User = u; cfg.Port = (int)port.Value;
+                cfg.Clipboard = clip.Checked; cfg.ClipboardMaxGb = (int)clipMax.Value;
                 cfg.Save(Config.UserPath);
                 if (auto.Checked != cfg.Autostart && !setAutostart(auto.Checked)) auto.Checked = cfg.Autostart;
                 apply();

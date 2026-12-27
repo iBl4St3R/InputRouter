@@ -17,12 +17,14 @@ namespace InputRouter
         readonly Func<IInputSink> _sink;
         readonly object _active = new object();
         readonly SemaphoreSlim _slots = new SemaphoreSlim(8);
+        readonly ClipPeer _clip;
         SecureChannel _current;
 
-        public AgentServer(IPAddress ip, int port, byte[] key, Func<IInputSink> sink)
+        public AgentServer(IPAddress ip, int port, byte[] key, Func<IInputSink> sink, ClipPeer clip = null)
         {
             _key = key;
             _sink = sink;
+            _clip = clip;
             _listener = new TcpListener(ip, port);
         }
 
@@ -46,6 +48,13 @@ namespace InputRouter
                 who = tcp.Client.RemoteEndPoint.ToString();
                 using (var ch = new SecureChannel(tcp, _key, server: true))
                 {
+                    var data = ch.Receive();
+                    if (data.Length == Msg.Size && data[0] == Msg.TClipboard)
+                    {
+                        Thread.CurrentThread.Priority = ThreadPriority.Normal;
+                        _clip?.Run(ch);
+                        return;
+                    }
                     Interlocked.Exchange(ref _current, ch)?.Dispose(); // the newest controller wins
                     lock (_active)
                         using (var sink = _sink())
@@ -53,13 +62,14 @@ namespace InputRouter
                             Log.Write("connected: " + who);
                             while (true)
                             {
-                                var data = ch.Receive();
                                 sink.Prepare();
                                 for (int i = 0; i + Msg.Size <= data.Length; i += Msg.Size)
                                 {
                                     if (data[i] == Msg.TPing) ch.Send(Msg.Ping());
+                                    else if (data[i] == Msg.TCaps) { if (_clip != null) ch.Send(Msg.Make(Msg.TCaps)); }
                                     else sink.Handle(data[i], BitConverter.ToInt32(data, i + 1), BitConverter.ToInt32(data, i + 5), data[i + 9]);
                                 }
+                                data = ch.Receive();
                             }
                         }
                 }

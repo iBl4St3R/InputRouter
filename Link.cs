@@ -14,10 +14,11 @@ namespace InputRouter
         List<byte> _out = new List<byte>();
         Config _cfg;
         SecureChannel _ch;
-        volatile bool _connected, _stop;
+        volatile bool _connected, _peerHasClipboard, _stop;
         int _generation;
 
         public bool Connected => _connected;
+        public bool PeerHasClipboard => _connected && _peerHasClipboard;
         public string Status { get; private set; } = "Łączenie…";
         public event Action Changed;
 
@@ -100,12 +101,18 @@ namespace InputRouter
                         if (gen != _generation) return;
                         _ch = ch;
                         _out.Clear();
+                        _out.AddRange(Msg.Make(Msg.TCaps));
                     }
+                    _peerHasClipboard = false;
                     bool dead = false;
                     // The agent answers every ping; silence for 4 s means the link is gone.
                     new Thread(() =>
                     {
-                        try { while (true) ch.Receive(); }
+                        try
+                        {
+                            while (true)
+                                if (ch.Receive()[0] == Msg.TCaps) { _peerHasClipboard = true; Changed?.Invoke(); }
+                        }
                         catch { lock (_lock) { dead = true; Monitor.PulseAll(_lock); } }
                     }) { IsBackground = true, Name = "link-read" }.Start();
 

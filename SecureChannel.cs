@@ -45,6 +45,8 @@ namespace InputRouter
             else { Send(Msg.Ping()); Receive(); }
         }
 
+        public void SetTimeout(int ms) => _s.ReadTimeout = _s.WriteTimeout = ms;
+
         public void Send(byte[] data)
         {
             lock (_sendLock)
@@ -110,6 +112,8 @@ namespace InputRouter
     {
         public const int Size = 10;
         public const byte TPing = 0, TKey = 1, TMove = 2, TButton = 3, TWheel = 4, TReleaseAll = 5;
+        // TCaps: "do you share the clipboard?", answered in kind. TClipboard: this connection is for a ClipPeer.
+        public const byte TCaps = 6, TClipboard = 7;
         public const byte Extended = 1, Up = 2, Horizontal = 4;
 
         public static byte[] Make(byte type, int a = 0, int b = 0, byte flags = 0)

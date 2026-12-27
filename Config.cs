@@ -14,6 +14,8 @@ namespace InputRouter
         public string User = Environment.UserName;
         public int Port = DefaultPort;
         public bool Autostart = true;
+        public bool Clipboard = true;
+        public int ClipboardMaxGb = 10;
         public byte[] Key;
 
         public static string UserPath => Path.Combine(
@@ -33,6 +35,8 @@ namespace InputRouter
             if (d.TryGetValue("user", out s)) c.User = s;
             if (d.TryGetValue("port", out s) && int.TryParse(s, out var p) && p > 0 && p < 65536) c.Port = p;
             if (d.TryGetValue("autostart", out s)) c.Autostart = s != "0";
+            if (d.TryGetValue("clipboard", out s)) c.Clipboard = s != "0";
+            if (d.TryGetValue("clipboardMaxGb", out s) && int.TryParse(s, out p) && p > 0 && p <= 1000) c.ClipboardMaxGb = p;
             if (d.TryGetValue("key", out s))
                 try { var k = Convert.FromBase64String(s); if (k.Length == 32) c.Key = k; } catch (FormatException) { }
             return c;
@@ -56,7 +60,8 @@ namespace InputRouter
             File.WriteAllLines(path, new[]
             {
                 "host=" + Host, "user=" + User, "port=" + Port,
-                "autostart=" + (Autostart ? "1" : "0"), "key=" + Convert.ToBase64String(Key)
+                "autostart=" + (Autostart ? "1" : "0"),
+                "clipboard=" + (Clipboard ? "1" : "0"), "clipboardMaxGb=" + ClipboardMaxGb, "key=" + Convert.ToBase64String(Key)
             });
         }
     }
